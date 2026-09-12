@@ -60,7 +60,11 @@ export async function verifyProjectComponents(project, options = {}) {
 
     if (profile === "release") {
       await verifyTrackedRuntimeInputs(
-        descriptor.runtime.entries,
+        [
+          ...descriptor.runtime.entries,
+          // The pack stage decides the bytes that ship, so a release pins it exactly as it pins a runtime input.
+          ...(descriptor.runtime.pack ? [descriptor.runtime.pack] : [])
+        ],
         components,
         projectRepository,
         issues

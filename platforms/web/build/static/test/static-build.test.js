@@ -421,8 +421,136 @@ test("direct CLI invocation builds without an import cycle", async (context) => 
   );
 });
 
+test("static build runs the declared pack stage before checksumming", async (context) => {
+  const fixture = await createBuildProject(context, {
+    pack: {
+      component: "game",
+      source: "pack/pack.mjs"
+    },
+    packScript: [
+      "import { rm, writeFile } from \"node:fs/promises\";",
+      "import { join } from \"node:path\";",
+      "export default async function pack({ entrypoint, outDir, profile }) {",
+      "  await writeFile(join(outDir, \"game/packed.js\"), `packed ${entrypoint} ${profile}\\n`);",
+      "  await rm(join(outDir, \"game/src/value.js\"));",
+      "}",
+      ""
+    ].join("\n")
+  });
+  const projectContext = await resolveContext(fixture);
+  const verified = await loadMinimalVerifiedProject(fixture);
+  const { manifest, outDir } = await buildStaticWeb({
+    context: projectContext,
+    options: {
+      channel: "preview",
+      out: "artifacts/build/packed",
+      profile: "development",
+      release: "shipping/releases/0.1.0.yaml"
+    },
+    verified
+  });
+
+  // The manifest describes what the stage left behind, not what composition staged.
+  assert.equal(
+    await readFile(join(outDir, "game/packed.js"), "utf8"),
+    "packed index.html development\n"
+  );
+  await assert.rejects(stat(join(outDir, "game/src/value.js")), {
+    code: "ENOENT"
+  });
+  assert.ok(manifest.checksums.some((checksum) => checksum.path === "game/packed.js"));
+  assert.ok(!manifest.checksums.some((checksum) => checksum.path === "game/src/value.js"));
+  await assert.doesNotReject(
+    verifyArtifactChecksums(manifest, join(outDir, "drydock-artifact.json"))
+  );
+
+  // And it is pinned: the stage that decided those bytes is named and hashed in the artifact.
+  assert.equal(manifest.extensions.drydock.pack.source, "game/pack/pack.mjs");
+  assert.match(manifest.extensions.drydock.pack.value, /^[a-f0-9]{64}$/);
+});
+
+test("--no-pack leaves the composed sources readable", async (context) => {
+  const fixture = await createBuildProject(context, {
+    pack: {
+      component: "game",
+      source: "pack/pack.mjs"
+    },
+    packScript: [
+      "import { rm } from \"node:fs/promises\";",
+      "import { join } from \"node:path\";",
+      "export default async function pack({ outDir }) {",
+      "  await rm(join(outDir, \"game/src/value.js\"));",
+      "}",
+      ""
+    ].join("\n")
+  });
+  const { manifest, outDir } = await buildStaticWeb({
+    context: await resolveContext(fixture),
+    options: {
+      channel: "preview",
+      noPack: true,
+      out: "artifacts/build/unpacked",
+      profile: "development",
+      release: "shipping/releases/0.1.0.yaml"
+    },
+    verified: await loadMinimalVerifiedProject(fixture)
+  });
+
+  await stat(join(outDir, "game/src/value.js"));
+  assert.equal(manifest.extensions.drydock.pack, undefined);
+});
+
+test("a pack stage that does not export a function fails the build", async (context) => {
+  const fixture = await createBuildProject(context, {
+    pack: {
+      component: "game",
+      source: "pack/pack.mjs"
+    },
+    packScript: "export const pack = 1;\n"
+  });
+
+  await assert.rejects(
+    buildStaticWeb({
+      context: await resolveContext(fixture),
+      options: {
+        channel: "preview",
+        out: "artifacts/build/bad-pack",
+        profile: "development",
+        release: "shipping/releases/0.1.0.yaml"
+      },
+      verified: await loadMinimalVerifiedProject(fixture)
+    }),
+    /pack stage must export a default function/
+  );
+});
+
+test("a missing pack stage fails the build", async (context) => {
+  const fixture = await createBuildProject(context, {
+    pack: {
+      component: "game",
+      source: "pack/pack.mjs"
+    }
+  });
+
+  await assert.rejects(
+    buildStaticWeb({
+      context: await resolveContext(fixture),
+      options: {
+        channel: "preview",
+        out: "artifacts/build/absent-pack",
+        profile: "development",
+        release: "shipping/releases/0.1.0.yaml"
+      },
+      verified: await loadMinimalVerifiedProject(fixture)
+    }),
+    /pack stage source is missing/
+  );
+});
+
 async function createBuildProject(context, {
   entrypoint = "index.html",
+  pack = null,
+  packScript = null,
   requiredCapabilities = [
     "storage"
   ]
@@ -431,6 +559,9 @@ async function createBuildProject(context, {
     context,
     (descriptor) => {
       descriptor.host.requiredCapabilities = requiredCapabilities;
+      if (pack) {
+        descriptor.runtime.pack = pack;
+      }
       if (entrypoint !== "index.html") {
         descriptor.runtime.entrypoint = entrypoint;
         descriptor.runtime.entries[0] = {
@@ -441,6 +572,12 @@ async function createBuildProject(context, {
       }
     },
     async ({ gameRoot, shippingRoot }) => {
+      if (packScript) {
+        await mkdir(join(gameRoot, "pack"), {
+          recursive: true
+        });
+        await writeFile(join(gameRoot, "pack", "pack.mjs"), packScript);
+      }
       if (entrypoint !== "index.html") {
         await writeFile(
           join(gameRoot, "start.html"),

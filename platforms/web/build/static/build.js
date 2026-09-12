@@ -17,6 +17,7 @@ import {
   stageRuntime
 } from "../../../../tools/composition.js";
 import { verifyProjectComponents } from "../../../../tools/components.js";
+import { runPackStage } from "../../../../tools/pack.js";
 import {
   resolveProjectPath
 } from "../../../../tools/context.js";
@@ -111,6 +112,20 @@ export async function buildStaticWeb({
     );
   }
 
+  // THE PACK STAGE, between staging and checksumming: the project may rewrite its own staged bytes (bundle,
+  // minify, drop what the rewrite made unreachable) and the manifest then describes exactly what ships. The
+  // stage is pinned by provenance; --no-pack skips it to reproduce a fault against readable sources.
+  const packDeclaration = verified.project.descriptor.runtime.pack;
+  const pack = packDeclaration && !options.noPack
+    ? await runPackStage({
+      composition,
+      declaration: packDeclaration,
+      outDir,
+      profile: verified.profile,
+      verified
+    })
+    : null;
+
   const filePaths = await listFiles(outDir);
   const checksums = [];
 
@@ -150,7 +165,8 @@ export async function buildStaticWeb({
     provenance,
     extensions: {
       drydock: {
-        entrypoint: composition.entrypoint
+        entrypoint: composition.entrypoint,
+        ...(pack ? { pack } : {})
       }
     }
   };
@@ -191,6 +207,9 @@ export function parseArgs(argv) {
     } else if (argument === "--channel-policy") {
       rejectDuplicate(seen, argument);
       options.channelPolicy = requireValue(argv, ++index, argument);
+    } else if (argument === "--no-pack") {
+      rejectDuplicate(seen, argument);
+      options.noPack = true;
     } else if (argument === "--profile") {
       rejectDuplicate(seen, argument);
       options.profile = requireValue(argv, ++index, argument);

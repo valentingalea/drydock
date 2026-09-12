@@ -371,6 +371,48 @@ test("applies source restrictions to component roots and nested shipping roots",
   );
 });
 
+test("validates the pack stage like a runtime input", async () => {
+  const unknown = await readFixture("valid/minimal.json");
+  unknown.runtime.pack = {
+    component: "absent",
+    source: "tools/pack.mjs"
+  };
+  assert.ok(
+    validateProjectSemantics(unknown).includes(
+      "runtime pack references unknown component: absent"
+    )
+  );
+
+  const escaping = await readFixture("valid/minimal.json");
+  escaping.runtime.pack = {
+    component: "game",
+    source: "../pack.mjs"
+  };
+  assert.ok(
+    validateProjectSemantics(escaping).some(
+      (issue) => issue.startsWith("runtime pack source ")
+    )
+  );
+
+  const restricted = await readFixture("valid/minimal.json");
+  restricted.runtime.pack = {
+    component: "game",
+    source: "secrets/pack.mjs"
+  };
+  assert.ok(
+    validateProjectSemantics(restricted).includes(
+      "runtime pack selects restricted project source: game/secrets/pack.mjs"
+    )
+  );
+
+  const accepted = await readFixture("valid/minimal.json");
+  accepted.runtime.pack = {
+    component: "game",
+    source: "tools/pack/pack.mjs"
+  };
+  assert.deepEqual(validateProjectSemantics(accepted), []);
+});
+
 test("requires shipping integrations to overlay game runtime", async () => {
   const descriptor = await readFixture("valid/minimal.json");
   const integration = descriptor.runtime.entries.find((entry) => entry.overlay);

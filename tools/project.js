@@ -210,6 +210,28 @@ export function validateProjectSemantics(descriptor) {
     }
   }
 
+  const pack = descriptor.runtime.pack;
+  if (pack) {
+    // The pack stage rewrites the staged tree between composition and checksumming, so it is validated like a
+    // runtime input: a known component, a contained path, and none of the sources a runtime may never select.
+    if (!Object.hasOwn(descriptor.components, pack.component)) {
+      issues.push(`runtime pack references unknown component: ${pack.component}`);
+    } else {
+      const sourceIssue = safeRelativePathIssue(pack.source);
+      if (sourceIssue) {
+        issues.push(`runtime pack source ${sourceIssue}: ${pack.source}`);
+      } else {
+        const packPolicy = projectRuntimeSourcePolicy(
+          descriptor.components[pack.component].path,
+          pack.source
+        );
+        if (packPolicy.restricted) {
+          issues.push(`runtime pack selects restricted project source: ${packPolicy.path}`);
+        }
+      }
+    }
+  }
+
   const entrypointIssue = safeRelativePathIssue(descriptor.runtime.entrypoint);
   if (entrypointIssue) {
     issues.push(
