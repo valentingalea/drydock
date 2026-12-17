@@ -14,6 +14,7 @@ import { verifyProjectComponents } from "../../../../tools/components.js";
 import { loadProject } from "../../../../tools/project.js";
 
 const defaultPort = 8090;
+const noStore = "no-store, no-cache, must-revalidate, max-age=0";
 const defaultHost = "127.0.0.1";
 
 const contentTypes = new Map([
@@ -70,7 +71,7 @@ export function createServer(composition, {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/") {
         response.writeHead(302, {
-          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+          "Cache-Control": noStore,
           Location: encodeRuntimePath(composition.entrypoint)
         });
         response.end();
@@ -83,14 +84,29 @@ export function createServer(composition, {
         return;
       }
 
+      const contentType = contentTypes.get(extname(file.target))
+        ?? "application/octet-stream";
+      // Pages are never stored. Every other file may be kept but is revalidated on each use: its
+      // validator follows the file on disk, so an unchanged file costs a 304 and a changed one is
+      // sent at once.
+      const etag = contentType.startsWith("text/html") ? null : entityTag(file);
       const headers = {
-        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Cache-Control": etag ? "no-cache" : noStore,
         "Content-Length": file.size,
-        "Content-Type": (
-          contentTypes.get(extname(file.target))
-          ?? "application/octet-stream"
-        )
+        "Content-Type": contentType,
+        ...(etag ? { ETag: etag } : {})
       };
+
+      if (etag && matchesEntityTag(request.headers["if-none-match"], etag)) {
+        await file.handle.close();
+        file = null;
+        response.writeHead(304, {
+          "Cache-Control": headers["Cache-Control"],
+          ETag: etag
+        });
+        response.end();
+        return;
+      }
 
       if (request.method === "HEAD") {
         await file.handle.close();
@@ -216,9 +232,28 @@ export function parsePort(argv) {
   return port;
 }
 
+// A strong validator from the served file's identity on disk, or null when the opener gave none.
+function entityTag(file) {
+  if (!Number.isFinite(file.mtimeMs) || !Number.isFinite(file.size)) {
+    return null;
+  }
+  const parts = [file.size, Math.trunc(file.mtimeMs * 1000), file.ino ?? 0];
+  return `"${parts.map((part) => Number(part).toString(36)).join("-")}"`;
+}
+
+function matchesEntityTag(header, etag) {
+  if (typeof header !== "string") {
+    return false;
+  }
+  return header.split(",").some((candidate) => {
+    const value = candidate.trim().replace(/^W\//, "");
+    return value === "*" || value === etag;
+  });
+}
+
 function respond(response, status, body) {
   response.writeHead(status, {
-    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Cache-Control": noStore,
     "Content-Type": "text/plain; charset=utf-8"
   });
   response.end(body);

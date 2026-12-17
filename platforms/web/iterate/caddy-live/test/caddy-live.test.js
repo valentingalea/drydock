@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import {
   createServer,
@@ -275,6 +276,66 @@ test("HEAD reads file metadata without opening a body stream", async () => {
     assert.equal(await response.text(), "");
     assert.equal(closed, true);
     assert.equal(streamed, false);
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+});
+
+test("assets revalidate by entity tag; pages are never stored", async () => {
+  const files = {
+    "/game/a.js": { body: "export {};", mtimeMs: 1700000000123.456, ino: 42 },
+    "/index.html": { body: "<!doctype html>", mtimeMs: 1700000000000, ino: 7 }
+  };
+  const server = createServer(
+    { entrypoint: "index.html" },
+    {
+      async openRuntimeFile(_composition, pathname) {
+        const entry = files[pathname];
+        if (!entry) {
+          return null;
+        }
+        const body = Buffer.from(entry.body);
+        return {
+          handle: {
+            async close() {},
+            createReadStream() {
+              return Readable.from([body]);
+            }
+          },
+          ino: entry.ino,
+          mtimeMs: entry.mtimeMs,
+          size: body.length,
+          target: pathname.slice(1)
+        };
+      }
+    }
+  );
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const first = await fetch(`${base}/game/a.js`);
+    const etag = first.headers.get("etag");
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("cache-control"), "no-cache");
+    assert.match(etag, /^"[0-9a-z]+-[0-9a-z]+-[0-9a-z]+"$/);
+    assert.equal(await first.text(), "export {};");
+
+    const again = await fetch(`${base}/game/a.js`, { headers: { "If-None-Match": `W/${etag}` } });
+    assert.equal(again.status, 304);
+    assert.equal(again.headers.get("etag"), etag);
+    assert.equal(await again.text(), "");
+
+    files["/game/a.js"].mtimeMs += 1;
+    const changed = await fetch(`${base}/game/a.js`, { headers: { "If-None-Match": etag } });
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.get("etag"), etag);
+    await changed.text();
+
+    const page = await fetch(`${base}/index.html`, { headers: { "If-None-Match": "*" } });
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("cache-control"), /no-store/);
+    assert.equal(page.headers.get("etag"), null);
+    await page.text();
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
   }

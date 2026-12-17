@@ -195,6 +195,8 @@ export async function openRuntimeFile(composition, pathname) {
 
     return Object.freeze({
       handle: file.handle,
+      ino: file.ino,
+      mtimeMs: file.mtimeMs,
       owner: mapping.owner,
       size: file.size,
       sourcePath: file.sourcePath,
@@ -787,6 +789,8 @@ async function openSafeSourceFile(mapping, requestedPath) {
 
     return {
       handle,
+      ino: handleStat.ino,
+      mtimeMs: handleStat.mtimeMs,
       size: handleStat.size,
       sourcePath: canonicalPath
     };
